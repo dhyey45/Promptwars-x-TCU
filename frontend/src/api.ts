@@ -12,34 +12,52 @@ import type {
   TransferProposal,
 } from './types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api';
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+const API_BASE = `${
+  (import.meta.env.VITE_API_URL as string | undefined || '')
+    .replace(/\/+$/, '')
+}/api`;
+
+async function request<T>(
+  path: string,
+  options?: RequestInit
+): Promise<T> {
+  const endpoint = path.startsWith('/') ? path : `/${path}`;
+
+  const res = await fetch(`${API_BASE}${endpoint}`, {
+    ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(options?.headers || {}),
     },
-    ...options,
   });
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
+
     try {
       const errBody = await res.json();
+
       if (typeof errBody?.detail === 'string') {
         detail = errBody.detail;
       } else if (Array.isArray(errBody?.detail)) {
-        detail = errBody.detail.map((e: { msg?: string }) => e.msg || '').join('; ');
+        detail = errBody.detail
+          .map((e: { msg?: string }) => e.msg || '')
+          .join('; ');
       }
     } catch {
-      // ignore parse failure
+      // Ignore JSON parsing errors
     }
+
     throw new Error(detail);
   }
 
-  return res.json() as Promise<T>;
+  return await res.json() as T;
 }
+
+
+
+
 
 export const api = {
   getHealth: () => request<{ status: string; facilities_count: number; medicines_count: number }>('/health'),
@@ -180,3 +198,15 @@ export const api = {
   analyzeAICommand: (data: { query: string; demand_surge_pct: number; facility_id?: number }) =>
     request<AICommandBriefing>('/ai-command/analyze', { method: 'POST', body: JSON.stringify(data) }),
 };
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || ''
+).replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  const endpoint = path.startsWith('/')
+    ? path
+    : `/${path}`;
+
+  return `${API_BASE_URL}${endpoint}`;
+}
