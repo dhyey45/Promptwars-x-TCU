@@ -7,8 +7,9 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
@@ -23,6 +24,7 @@ from .intelligence import (
     estimate_transport_lead_time_days,
     generate_redistribution_proposals,
     reject_transfer_proposal,
+    _load_context,
 )
 from .models import (
     ConsumptionRecord,
@@ -77,14 +79,52 @@ app = FastAPI(
 )
 
 cors_origins_env = os.getenv("MEDISYNC_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
-cors_origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()]
+cors_origins = []
+for configured_origin in cors_origins_env.split(","):
+    origin = configured_origin.strip()
+    if not origin:
+        continue
+    parsed_origin = urlsplit(origin)
+    if (
+        origin == "*"
+        or parsed_origin.scheme not in {"http", "https"}
+        or not parsed_origin.netloc
+        or parsed_origin.path not in {"", "/"}
+        or parsed_origin.query
+        or parsed_origin.fragment
+        or parsed_origin.username
+        or parsed_origin.password
+    ):
+        raise ValueError(
+            "MEDISYNC_CORS_ORIGINS must contain explicit HTTP(S) origins; "
+            "wildcard origins are not allowed."
+        )
+    cors_origins.append(f"{parsed_origin.scheme}://{parsed_origin.netloc}")
+
+if not cors_origins:
+    raise ValueError(
+        "MEDISYNC_CORS_ORIGINS must contain explicit HTTP(S) origins; "
+        "wildcard origins are not allowed."
+    )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next) -> Response:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -113,13 +153,14 @@ def reset_demo_data(db: Session = Depends(get_db)) -> GenericMessageResponse:
 @app.get("/api/dashboard/overview")
 def get_dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
     today = date.today()
-    facilities = db.query(Facility).all()
-    medicines = db.query(Medicine).all()
-    batches = db.query(InventoryBatch).options(joinedload(InventoryBatch.medicine)).all()
+    context = _load_context(db)
+    facilities = context["facilities"]
+    medicines = context["medicines"]
+    batches = context["batches"]
 
-    predictions = compute_stockout_predictions(db)
-    expiry = compute_expiry_intelligence(db)
-    procurement = compute_procurement_recommendations(db)
+    predictions = compute_stockout_predictions(db, _ctx=context)
+    expiry = compute_expiry_intelligence(db, _ctx=context)
+    procurement = compute_procurement_recommendations(db, _ctx=context, _predictions=predictions)
     pending_proposals = (
         db.query(TransferProposal)
         .options(
@@ -210,7 +251,13 @@ def get_dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
         )
 
     urgent_proc = [p for p in procurement if p["priority"] in ("Urgent", "High")]
-    ai_brief = build_ai_command_briefing(db)
+    ai_brief = build_ai_command_briefing(
+        db,
+        _ctx=context,
+        _predictions=predictions,
+        _expiry=expiry,
+        _procurement=procurement,
+    )
 
     return {
         "disclaimer": "DEMO / SIMULATED HOSPITAL DATA — Advisory intelligence only. Not medical advice or authorized transfer orders.",

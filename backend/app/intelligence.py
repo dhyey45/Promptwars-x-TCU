@@ -791,10 +791,13 @@ def compute_procurement_recommendations(
     facility_id: int | None = None,
     priority: str | None = None,
     _ctx: dict[str, Any] | None = None,
+    _predictions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Engine D: Lead-time & safety-stock-aware Procurement Intelligence."""
     ctx = _ctx or _load_context(db)
-    predictions = compute_stockout_predictions(db, facility_id=facility_id, _ctx=ctx)
+    predictions = _predictions
+    if predictions is None:
+        predictions = compute_stockout_predictions(db, facility_id=facility_id, _ctx=ctx)
     med_map = {m.id: m for m in ctx["medicines"]}
 
     replenishment_cycle_days = 14
@@ -883,10 +886,16 @@ def build_ai_command_briefing(
     demand_surge_pct: float = 0.0,
     facility_id: int | None = None,
     medicine_id: int | None = None,
+    _ctx: dict[str, Any] | None = None,
+    _predictions: list[dict[str, Any]] | None = None,
+    _expiry: dict[str, Any] | None = None,
+    _procurement: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Engine E: Central AI Decision Intelligence Briefing & Dynamic Query Responder."""
-    ctx = _load_context(db)
-    baseline_preds = compute_stockout_predictions(db, facility_id=facility_id, demand_surge_pct=0.0, _ctx=ctx)
+    ctx = _ctx or _load_context(db)
+    baseline_preds = _predictions
+    if baseline_preds is None:
+        baseline_preds = compute_stockout_predictions(db, facility_id=facility_id, demand_surge_pct=0.0, _ctx=ctx)
     simulated_preds = (
         baseline_preds
         if demand_surge_pct == 0.0
@@ -896,8 +905,14 @@ def build_ai_command_briefing(
         simulated_preds = [p for p in simulated_preds if p["medicine_id"] == medicine_id]
         baseline_preds = [p for p in baseline_preds if p["medicine_id"] == medicine_id]
 
-    expiry = compute_expiry_intelligence(db, facility_id=facility_id, _ctx=ctx)
-    procurement = compute_procurement_recommendations(db, facility_id=facility_id, _ctx=ctx)
+    expiry = _expiry
+    if expiry is None:
+        expiry = compute_expiry_intelligence(db, facility_id=facility_id, _ctx=ctx)
+    procurement = _procurement
+    if procurement is None:
+        procurement = compute_procurement_recommendations(
+            db, facility_id=facility_id, _ctx=ctx, _predictions=baseline_preds
+        )
     pending_proposals = (
         db.query(TransferProposal)
         .options(
